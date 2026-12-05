@@ -24,6 +24,9 @@ meson setup "$WORK/build" "$WORK/libfprint" \
 ninja -C "$WORK/build"
 
 SO="$WORK/build/libfprint/libfprint-2.so.2.0.0"
-strings "$SO" | grep -q "partial press covers"
+if ! grep -F -q "partial press covers" < <(strings "$SO"); then
+  echo "Built library is missing the press driver" >&2
+  exit 1
+fi
 echo "Built $SO"
 echo "Install with: sudo $ROOT/install.sh $SO"

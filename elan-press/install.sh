@@ -15,7 +15,11 @@ if [[ ! -f $SO ]]; then
   echo "Pass the built libfprint-2.so.2.0.0" >&2
   exit 1
 fi
-strings "$SO" | grep -q "partial press covers"
+# grep -q closes the pipe early. Under pipefail that aborts a good library.
+if ! grep -F -q "partial press covers" < <(strings "$SO"); then
+  echo "This library is not the press driver" >&2
+  exit 1
+fi
 
 install -d /etc/udev/rules.d /usr/lib/systemd/system-sleep /etc/systemd/system/fprintd.service.d
 install -m 644 "$ROOT/99-elan-0c6e-power.rules" /etc/udev/rules.d/99-elan-0c6e-power.rules
