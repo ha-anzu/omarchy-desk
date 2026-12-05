@@ -1,6 +1,8 @@
 # Next session
 
-The user is continuing the Omarchy 4.6 move. Read this file, then [PLAN.md](PLAN.md), then start. Do not ask whether to begin. Ask only before a reboot, and only if a step below says to stop.
+The 2026-12-05 reboot is done. The running session is Hyprland 0.57.2 at `11cbc6c` on kernel `7.3.6-11-omarchy`. Read [README.md](README.md) section "What the reboot did" before repeating any step below. Do not rebuild hyprgrass, do not replace the lock service, and do not reboot again unless a check in that section has failed.
+
+The steps under "Order of work" are the record of how the move was done. Follow them only to repair a failed check.
 
 The theme repo is ha-anzu/omarchy-cyberpunk. This repo is ha-anzu/omarchy-desk. Personal pieces stay here. Theme behavior stays there. Do not force-push either one.
 
