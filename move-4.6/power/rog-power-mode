@@ -1,0 +1,101 @@
+#!/bin/bash
+# Switch desktop settings for battery or AC by watching the charger directly.
+# Hyprland reads ~/.local/state/omarchy/power-source on reload (hyprland.lua).
+
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy"
+state="$state_dir/power-source"
+kbd_saved="$state_dir/kbd-backlight-ac"
+panel_saved="$state_dir/panel-backlight-ac"
+panel=intel_backlight
+adapter=/sys/class/power_supply/AC0/online
+mkdir -p "$state_dir"
+
+power_source() {
+  local online
+  IFS= read -r online <"$adapter" || return
+  case "$online" in
+    0) src=battery ;;
+    1) src=ac ;;
+    *) return 1 ;;
+  esac
+}
+
+set_panel_brightness() {
+  brightnessctl -q -d "$panel" set "$1" 2>/dev/null ||
+    busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto \
+      org.freedesktop.login1.Session SetBrightness ssu backlight "$panel" "$1"
+}
+
+apply_panel_brightness() {
+  local current maximum target
+  if [[ $src == battery ]]; then
+    # Cap at 5% on entry. Brightness keys can still raise it for this session.
+    [[ -e $panel_saved ]] && return 0
+    current=$(brightnessctl -d "$panel" get) || return
+    maximum=$(brightnessctl -d "$panel" max) || return
+    target=$((maximum / 20))
+    if ((current > target && target > 0)); then
+      printf '%s\n' "$current" >"$panel_saved" || return
+      set_panel_brightness "$target"
+    fi
+  elif [[ -s $panel_saved ]]; then
+    IFS= read -r target <"$panel_saved" || return
+    if [[ $target =~ ^[0-9]+$ ]] && set_panel_brightness "$target"; then
+      rm -f "$panel_saved"
+    fi
+  fi
+}
+
+apply() {
+  local previous=
+  [[ -r $state ]] && IFS= read -r previous <"$state"
+  printf '%s\n' "$src" >"$state"
+  if [[ $src == ac ]]; then
+    "$HOME/.local/bin/rog-workspace-power" --resume
+  fi
+  # Use the same saved profiles as the Omarchy power panel, including at login.
+  omarchy-powerprofiles-set "$src" || logger -t rog-power-mode "Could not apply the $src power profile"
+  "$HOME/.local/bin/rog-display-power" "$src"
+  hyprctl reload >/dev/null
+  apply_panel_brightness || logger -t rog-power-mode "Could not set $src panel brightness"
+
+  # cp2077-keys polls and rewrites the keyboard light several times a second,
+  # so it has to stop before the light can stay off.
+  local keys="$HOME/.config/omarchy/bin/cp2077-keys" level
+  if [[ $src == battery ]]; then
+    level=$(asusctl leds get 2>/dev/null | awk '/brightness:/{print tolower($NF); exit}')
+    if [[ $previous != battery || ! -s $kbd_saved ]]; then
+      [[ $level =~ ^(low|med|high)$ ]] && echo "$level" >"$kbd_saved"
+    fi
+    pkill -f "$keys"
+    sleep 0.5
+    asusctl leds set off >/dev/null 2>&1
+    busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto \
+      org.freedesktop.login1.Session SetBrightness ssu leds asus::kbd_backlight 0 >/dev/null 2>&1
+  else
+    [[ -f $kbd_saved ]] && asusctl leds set "$(<"$kbd_saved")" >/dev/null 2>&1
+    pgrep -f "$keys" >/dev/null || setsid -f "$keys" >/dev/null 2>&1
+  fi
+}
+
+# One shot from a shell. The watcher path is the default.
+if [[ ${1:-} == --once ]]; then
+  power_source && apply
+  exit $?
+fi
+
+# Autostart launches cp2077-keys alongside this script; let it start first so
+# the battery profile can stop it. A restart after login skips that wait.
+if [[ ${1:-} != --no-sleep ]]; then
+  sleep 5
+fi
+# UPower's OnBattery signal stopped arriving after the cord came out, so the
+# desktop stayed on the battery profile while AC0 was already online.
+prev=
+while true; do
+  if power_source && [[ $src != "$prev" ]]; then
+    prev=$src
+    apply
+  fi
+  sleep 2
+done

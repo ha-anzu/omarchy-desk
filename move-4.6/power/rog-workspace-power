@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Pause desktop apps whose windows are outside the visible battery workspaces."""
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+
+
+runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+ledger = runtime / "rog-workspace-power.json"
+adapter = Path("/sys/class/power_supply/AC0/online")
+app_scope = re.compile(r"/user@\d+\.service/app\.slice/(?:[^/]+/)*(app-[^/]+\.scope)$")
+terminals = {"foot", "footclient", "alacritty", "kitty", "ghostty",
+             "com.mitchellh.ghostty", "org.omarchy.terminal", "org.omarchy.agent"}
+standalone = {"mpv", "Telegram"}
+
+
+def command(*args):
+    return subprocess.run(args, capture_output=True, text=True, timeout=2)
+
+
+def process(pid):
+    path = Path(f"/proc/{pid}")
+    if path.stat().st_uid != os.getuid():
+        raise PermissionError(pid)
+    fields = (path / "stat").read_text().rsplit(") ", 1)[1].split()
+    return fields[0], fields[19], (path / "comm").read_text().strip()
+
+
+def target_for(pid):
+    _, start, name = process(pid)
+    cgroup = Path(f"/proc/{pid}/cgroup").read_text().strip()
+    match = app_scope.search(cgroup)
+    if match:
+        return "scope", match[1]
+    # Some portal-launched apps share the portal's cgroup. Only stop the app PID.
+    if name in standalone:
+        return "process", f"{pid}:{start}"
+    return None
+
+
+def desired_targets(screen_off):
+    monitors = json.loads(command("hyprctl", "-j", "monitors").stdout)
+    windows = json.loads(command("hyprctl", "-j", "clients").stdout)
+    if not monitors:
+        return set()
+    visible_workspaces = {
+        mon[key]["id"]
+        for mon in monitors
+        for key in ("activeWorkspace", "specialWorkspace") if mon[key]["id"]
+    }
+    fullscreen = {}
+    for win in sorted(windows, key=lambda item: item.get("focusHistoryID", 1 << 30)):
+        if win.get("mapped") and not win.get("hidden") and win.get("fullscreen") == 2:
+            fullscreen.setdefault(win["workspace"]["id"], win["address"])
+    candidates, keep_running = set(), set()
+    for win in windows:
+        if not win.get("mapped") or win.get("pid", 0) <= 1:
+            continue
+        try:
+            target = target_for(win["pid"])
+        except (OSError, IndexError):
+            continue
+        if not target:
+            continue
+        app = win.get("class", "").lower()
+        terminal = app in terminals or r"xdg\x2dterminal" in target[1]
+        workspace = win["workspace"]["id"]
+        visible = not screen_off and not win.get("hidden") and (
+            win.get("pinned") or (workspace in visible_workspaces
+                                  and fullscreen.get(workspace, win["address"]) == win["address"])
+        )
+        (keep_running if terminal or visible else candidates).add(target)
+    return candidates - keep_running
+
+
+def freezer_state(unit):
+    result = command("systemctl", "--user", "show", "-p", "FreezerState", "--value", "--", unit)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def change(target, freeze):
+    kind, value = target
+    if kind == "scope":
+        operation = "freeze" if freeze else "thaw"
+        result = command("systemctl", "--user", operation, "--", value)
+        return result.returncode == 0 or (not freeze and not freezer_state(value))
+    pid, start = value.split(":")
+    try:
+        handle = os.pidfd_open(int(pid))
+        try:
+            if process(int(pid))[1] == start:
+                sig = signal.SIGSTOP if freeze else signal.SIGCONT
+                signal.pidfd_send_signal(handle, sig)
+        finally:
+            os.close(handle)
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    return True
+
+
+def can_freeze(target):
+    kind, value = target
+    if kind == "scope":
+        return freezer_state(value) == "running"
+    pid, start = value.split(":")
+    try:
+        status, current_start, _ = process(int(pid))
+        return current_start == start and status not in ("T", "t", "Z")
+    except OSError:
+        return False
+
+
+def save(frozen):
+    temp = ledger.with_suffix(".tmp")
+    temp.write_text(json.dumps(sorted(frozen)))
+    temp.replace(ledger)
+
+
+def sync(mode):
+    with (runtime / "rog-workspace-power.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        frozen = {tuple(entry) for entry in json.loads(ledger.read_text())} if ledger.exists() else set()
+        unplugged = adapter.read_text().strip() == "0"
+        desired = desired_targets(mode == "--screen-off") if unplugged and mode != "--resume" else set()
+        for target in sorted(frozen - desired):
+            if change(target, False):
+                frozen.remove(target)
+                save(frozen)
+        for target in sorted(desired - frozen):
+            if not can_freeze(target) or adapter.read_text().strip() != "0":
+                continue
+            frozen.add(target)
+            save(frozen)
+            if not change(target, True):
+                frozen.remove(target)
+                save(frozen)
+
+
+if __name__ == "__main__":
+    mode = sys.argv[1] if len(sys.argv) == 2 else "--sync"
+    if mode not in ("--resume", "--sync", "--screen-off"):
+        raise SystemExit("Usage: rog-workspace-power [--sync|--screen-off|--resume]")
+    sync(mode)

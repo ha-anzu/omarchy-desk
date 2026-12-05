@@ -1,0 +1,77 @@
+#!/bin/bash
+# Set the internal panel to 120 Hz on AC and 60 Hz on battery.
+# Hyprland reads ~/.local/state/omarchy/display-hz when it reloads, so a
+# reload keeps the rate that matches the current power source.
+
+set -euo pipefail
+
+source="${1:-}"
+if [[ -z $source ]]; then
+  online=$(cat /sys/class/power_supply/AC0/online 2>/dev/null || echo 1)
+  if [[ $online == 0 ]]; then
+    source=battery
+  else
+    source=ac
+  fi
+fi
+
+if [[ $source == battery ]]; then
+  hz=60
+else
+  hz=120
+fi
+
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy"
+mkdir -p "$state_dir"
+printf '%s\n' "$hz" >"$state_dir/display-hz"
+
+if [[ -z ${HYPRLAND_INSTANCE_SIGNATURE:-} || -z ${XDG_RUNTIME_DIR:-} ]]; then
+  exit 0
+fi
+
+python3 - "$hz" <<'PY'
+import json
+import os
+import subprocess
+import sys
+
+hz = sys.argv[1]
+target = float(hz)
+monitors = json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"], text=True))
+for mon in monitors:
+    name = mon.get("name") or ""
+    description = mon.get("description") or ""
+    if not (name.startswith("eDP") or "LQ134N1JW54" in description):
+        continue
+    if abs(float(mon.get("refreshRate") or 0) - target) < 1:
+        continue
+    scale = mon.get("scale", "auto")
+    if isinstance(scale, float) and scale.is_integer():
+        scale = int(scale)
+    mode = f"{mon['width']}x{mon['height']}@{hz}"
+    position = f"{mon.get('x', 0)}x{mon.get('y', 0)}"
+    scale_lua = json.dumps(scale) if isinstance(scale, str) else scale
+    transform = 0
+    transform_path = os.path.expanduser("~/.local/state/omarchy/panel-transform")
+    try:
+        with open(transform_path) as handle:
+            value = int(handle.readline().strip())
+        if 0 <= value <= 3:
+            transform = value
+    except (OSError, ValueError):
+        pass
+    lua = (
+        "hl.monitor({ output = "
+        + json.dumps(name)
+        + ", mode = "
+        + json.dumps(mode)
+        + ", position = "
+        + json.dumps(position)
+        + ", scale = "
+        + str(scale_lua)
+        + ", transform = "
+        + str(transform)
+        + " })"
+    )
+    subprocess.check_call(["hyprctl", "eval", lua])
+PY

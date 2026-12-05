@@ -1,0 +1,32 @@
+{
+  "barId": "hanzu.bar",
+  "position": "top",
+  "idle": { "lock": 300, "screensaver": 0 },
+  "plugins": ["hanzu.lock", "hanzu.frame", "hanzu.polkit", "hanzu.battery-workspaces"],
+  "disabledPlugins": ["omarchy.lock", "omarchy.polkit"],
+  "layout": {
+    "left": ["omarchy.menu", "nightcity.workspaces"],
+    "centerBegin": ["omarchy.indicators"],
+    "center": [
+      {
+        "id": "omarchy.clock",
+        "format": "NC  dd.MM  HH:mm",
+        "formatAlt": "CHOOM  dddd  dd.MM.yyyy  HH:mm"
+      }
+    ],
+    "centerEnd": ["omarchy.elsewhen", "omarchy.weather", "omarchy.system-update"],
+    "right": [
+      "omarchy.tray",
+      "omarchy.keyboard-layout",
+      "omarchy.agents",
+      "omarchy.bluetooth",
+      "omarchy.network",
+      "omarchy.mv7plus",
+      "omarchy.audio",
+      "omarchy.monitor",
+      "omarchy.power"
+    ],
+    "tray": ["superwhisper.panel"]
+  },
+  "elsewhenCities": ["Bangkok", "Los Angeles", "New York", "London", "Dubai"]
+}
